@@ -42,7 +42,9 @@ class _ItemFormPageState extends State<ItemFormPage> {
   late String category, expiry, photo;
   String origPhoto = ''; // фото с фоном (до «как сканер»)
   bool reading = false; // идёт распознавание в фоне
-  int _readRun = 0;
+  bool readingDate = false;
+  int _readRun = 0, _dateRun = 0;
+  bool get _busy => reading || readingDate || cleaning;
   List<String> altNames = [];
   bool cleaning = false;
   late int qty;
@@ -223,83 +225,33 @@ class _ItemFormPageState extends State<ItemFormPage> {
     });
     final noName = name.text.trim().isEmpty;
     final noDate = expiry.isEmpty;
-    if (noName || noDate) {
-      await _readFail(noName: noName, noDate: noDate);
-    } else if (gotName || gotDate) {
-      _snack([
-        if (gotName) '✓ ${name.text}',
-        if (gotDate) '✓ ${t('until')} ${fmtDate(expiry)}',
-      ].join('\n'));
-    }
-  }
-
-  /// Окно «не удалось прочитать» — что делать дальше.
-  Future<void> _readFail({required bool noName, required bool noDate}) async {
-    final title = noName && noDate
-        ? t('read_fail_both')
-        : noName
-            ? t('read_fail_name')
-            : t('read_fail_date');
-    Widget opt(BuildContext ctx, String v, IconData ic, String label) => ListTile(
-          leading: Icon(ic),
-          title: Text(label),
-          onTap: () => Navigator.pop(ctx, v),
-        );
-    final r = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        contentPadding: const EdgeInsets.fromLTRB(8, 16, 8, 8),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (noName) opt(ctx, 'retake', Icons.photo_camera_outlined, t('read_retake')),
-          if (noName) opt(ctx, 'type', Icons.keyboard_outlined, t('read_type')),
-          if (noDate) opt(ctx, 'datephoto', Icons.document_scanner_outlined, t('read_date_photo')),
-          if (noDate) opt(ctx, 'datepick', Icons.event, t('read_date_pick')),
-        ]),
-        actionsAlignment: dialogAlign,
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t('later')))],
-      ),
-    );
-    if (!mounted) return;
-    switch (r) {
-      case 'retake':
-        await _changePhoto(true);
-      case 'type':
-        nameFocus.requestFocus();
-      case 'datephoto':
-        await _ocrDate();
-      case 'datepick':
-        await _pickDate();
-    }
+    _snack([
+      if (gotName) '✓ ${name.text}',
+      if (gotDate) '✓ ${t('until')} ${fmtDate(expiry)}',
+      if (noName) '✗ ${t('read_fail_name')}',
+      if (noDate) '✗ ${t('read_fail_date')}',
+    ].join('\n'));
   }
 
   // ---------- считать срок годности ----------
   Future<void> _ocrDate() async {
     final x = await _shoot();
     if (x == null || !mounted) return;
-    FoundDate? f;
-    final g = await withLoading(context, t('finding_date'), () => geminiRead(x.path));
-    if (!mounted) return;
-    if (g != null && g.expiry.isNotEmpty) {
-      f = FoundDate(g.expiry, g.rawDate.isNotEmpty ? g.rawDate : fmtDate(g.expiry));
-    } else {
-      final lines = await withLoading(context, t('finding_date'), () => ocrLines(x.path));
-      if (!mounted) return;
-      f = findExpiry(lines);
-    }
-    if (f == null) {
-      _snack(t('no_date_found'));
-      return;
-    }
-    final FoundDate found = f;
-    final ok = await askThisOne(
-      context,
-      title: t('date_ok_q'),
-      text: '${t('until')} ${fmtDate(f.iso)}',
-      sub: '${t('on_pack')}: ${f.raw} · ${leftText(daysLeft(f.iso))}',
-      imagePath: x.path,
-    );
-    if (ok == true) setState(() => expiry = found.iso);
+    final runId = ++_dateRun;
+    setState(() => readingDate = true);
+    final mlF = ocrLines(x.path).catchError((_) => <OcrLine>[]);
+    var iso = '';
+    try {
+      final g = await geminiRead(x.path).timeout(const Duration(seconds: 25));
+      if (g != null) iso = g.expiry;
+    } catch (_) {}
+    if (iso.isEmpty) iso = findExpiry(await mlF)?.iso ?? '';
+    if (!mounted || runId != _dateRun) return;
+    setState(() {
+      readingDate = false;
+      if (iso.isNotEmpty) expiry = iso;
+    });
+    _snack(iso.isNotEmpty ? '✓ ${t('until')} ${fmtDate(iso)} · ${leftText(daysLeft(iso))}' : '✗ ${t('read_fail_date')}');
   }
 
   Future<void> _pickDate() async {
@@ -625,7 +577,7 @@ class _ItemFormPageState extends State<ItemFormPage> {
                 style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
                 onPressed: _pickDate,
                 icon: const Icon(Icons.event),
-                label: Text(expiry.isEmpty ? (reading ? t('reading_date') : t('pick_date')) : fmtDate(expiry),
+                label: Text(readingDate || (reading && expiry.isEmpty) ? t('reading_date') : expiry.isEmpty ? t('pick_date') : fmtDate(expiry),
                     style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
               ),
             ),
@@ -760,11 +712,39 @@ class _ItemFormPageState extends State<ItemFormPage> {
             top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
-              child: FilledButton(
-                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
-                onPressed: saving ? null : _save,
-                child: Text(saving ? t('saving') : t('save'), style: const TextStyle(fontSize: 17)),
-              ),
+              child: Row(children: [
+                Expanded(
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                    onPressed: saving || _busy ? null : _save,
+                    child: _busy && !saving
+                        ? Row(mainAxisSize: MainAxisSize.min, children: [
+                            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.5)),
+                            const SizedBox(width: 10),
+                            Text(t('recognizing'), style: const TextStyle(fontSize: 16)),
+                          ])
+                        : Text(saving ? t('saving') : t('save'), style: const TextStyle(fontSize: 17)),
+                  ),
+                ),
+                if (_busy && !saving) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 52), padding: const EdgeInsets.symmetric(horizontal: 12)),
+                    onPressed: () {
+                      _readRun++;
+                      _dateRun++;
+                      setState(() {
+                        reading = false;
+                        readingDate = false;
+                        cleaning = false;
+                      });
+                      _save();
+                    },
+                    child: Text(t('save_now')),
+                  ),
+                ],
+              ]),
             ),
           ),
         ),
