@@ -89,7 +89,7 @@ class _PhotoCameraPageState extends State<PhotoCameraPage> with WidgetsBindingOb
       final dir = await getTemporaryDirectory();
       final out = '${dir.path}/cam_${DateTime.now().millisecondsSinceEpoch}.jpg';
       final src = x.path;
-      await Isolate.run(() => _shrink(src, out));
+      await _shrinkAsync(src, out);
       if (mounted) Navigator.pop(context, out);
     } catch (e) {
       if (mounted) {
@@ -183,6 +183,9 @@ class _PhotoCameraPageState extends State<PhotoCameraPage> with WidgetsBindingOb
     );
   }
 }
+
+/// Отдельная функция: в фоновый поток уходят только две строки (а не камера целиком).
+Future<void> _shrinkAsync(String src, String out) => Isolate.run(() => _shrink(src, out));
 
 /// Уменьшить до длинной стороны 1024 px с учётом поворота (как раньше делала системная камера).
 void _shrink(String src, String out) {

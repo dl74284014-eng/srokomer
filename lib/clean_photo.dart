@@ -27,7 +27,7 @@ Future<List<int>?> cleanProductPhoto(String src) async {
       mask[i] = (raw[i] as num).toDouble();
     }
     final bytes = await File(src).readAsBytes();
-    return await Isolate.run(() => _compose(bytes, mask));
+    return await _composeAsync(bytes, mask);
   } catch (_) {
     return null;
   } finally {
@@ -36,6 +36,8 @@ Future<List<int>?> cleanProductPhoto(String src) async {
     } catch (_) {}
   }
 }
+
+Future<List<int>?> _composeAsync(Uint8List b, Float32List m) => Isolate.run(() => _compose(b, m));
 
 List<int>? _compose(Uint8List bytes, Float32List mask) {
   var im = img.decodeImage(bytes);
