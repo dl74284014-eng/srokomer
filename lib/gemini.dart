@@ -28,7 +28,24 @@ const _variants = <(String, Map<String, Object>?)>[
   ('gemini-flash-latest', {'thinkingLevel': 'minimal'}),
   ('gemini-flash-latest', {'thinkingBudget': 0}),
   ('gemini-flash-latest', null),
+  // запасные модели — если основные перегружены (ошибка 503)
+  ('gemini-2.5-flash', {'thinkingBudget': 0}),
+  ('gemini-2.0-flash', null),
+  ('gemini-2.0-flash-lite', null),
 ];
+
+/// Перегрузка / лимит у Google — временно: пробуем другую модель.
+bool _overloaded(int code) => code == 429 || code >= 500;
+
+/// Следующий вариант с ДРУГОЙ моделью (при перегрузке менять только настройки той же модели бесполезно).
+int _otherModel(int idx) {
+  final m = _variants[idx % _variants.length].$1;
+  for (var k = 1; k < _variants.length; k++) {
+    final j = (idx + k) % _variants.length;
+    if (_variants[j].$1 != m) return j;
+  }
+  return idx;
+}
 
 /// Сколько длился последний ответ Gemini (мс) — показывается в окне распознавания.
 int lastGeminiMs = 0;
@@ -110,9 +127,12 @@ Future<GeminiResult?> geminiRead(String imagePath, {bool dateOnly = false}) asyn
   final sw = Stopwatch()..start();
   final b64 = base64Encode(await File(imagePath).readAsBytes());
   final start = int.tryParse(store.settings['gemVariant'] ?? '') ?? 0;
+  final busy = <String>{}; // перегруженные сейчас модели
+  var incompat = false; // переход из-за неподходящей настройки (а не перегрузки)
   for (var k = 0; k < _variants.length; k++) {
     final idx = (start + k) % _variants.length;
     final (model, thinking) = _variants[idx];
+    if (busy.contains(model)) continue;
     final body = jsonEncode({
       'contents': [
         {
@@ -134,13 +154,21 @@ Future<GeminiResult?> geminiRead(String imagePath, {bool dateOnly = false}) asyn
     try {
       final r = await _post(model, key, body);
       // 400/404 — эта модель или настройка не подходит: следующий вариант
-      if (r.statusCode == 400 || r.statusCode == 404) continue;
+      if (r.statusCode == 400 || r.statusCode == 404) {
+        incompat = true;
+        continue;
+      }
       if (r.statusCode == 401 || r.statusCode == 403) {
         _rejectedKey = key;
         return null;
       }
+      if (_overloaded(r.statusCode)) {
+        busy.add(model);
+        continue;
+      }
       if (r.statusCode != 200) return null;
-      if (idx != start) {
+      // запоминаем вариант, только если прежний не подходит вообще (перегрузка — временная)
+      if (idx != start && incompat && busy.isEmpty) {
         store.settings['gemVariant'] = '$idx';
         store.save();
       }
@@ -172,6 +200,7 @@ Future<GeminiResult?> geminiRead(String imagePath, {bool dateOnly = false}) asyn
 /// null — работает.
 Future<String?> testGeminiKey(String key) async {
   String? last;
+  var onlyBusy = true;
   for (final (model, thinking) in _variants) {
     try {
       final r = await _post(model, key, jsonEncode({
@@ -188,11 +217,13 @@ Future<String?> testGeminiKey(String key) async {
       final b = utf8.decode(r.bodyBytes);
       last = 'HTTP ${r.statusCode} ${b.length > 160 ? b.substring(0, 160) : b}';
       if (r.statusCode == 401 || r.statusCode == 403) return last; // ключ отклонён — дальше пробовать нет смысла
+      if (!_overloaded(r.statusCode) && r.statusCode != 400 && r.statusCode != 404) onlyBusy = false;
     } catch (e) {
       last = '$e';
+      onlyBusy = false;
     }
   }
-  return last;
+  return onlyBusy && last != null && RegExp(r'HTTP (429|5\d\d)').hasMatch(last) ? 'BUSY' : last;
 }
 
 /// Заранее открыть соединение с Google (без запроса к списку моделей — новые ключи AQ. его не принимают).
@@ -221,9 +252,9 @@ Future<List<String>?> geminiReadNames(List<String> paths) async {
       'inline_data': {'mime_type': 'image/jpeg', 'data': base64Encode(await File(p).readAsBytes())}
     });
   }
-  final start = int.tryParse(store.settings['gemVariant'] ?? '') ?? 0;
+  var cur = (int.tryParse(store.settings['gemVariant'] ?? '') ?? 0) % _variants.length;
   for (var attempt = 0; attempt < 5; attempt++) {
-    final (model, thinking) = _variants[start % _variants.length];
+    final (model, thinking) = _variants[cur];
     final body = jsonEncode({
       'contents': [
         {'parts': parts}
@@ -237,8 +268,10 @@ Future<List<String>?> geminiReadNames(List<String> paths) async {
     });
     try {
       final r = await _post(model, key, body);
-      if (r.statusCode == 429 || r.statusCode >= 500) {
-        await Future.delayed(Duration(seconds: 10 + attempt * 10)); // лимит — подождать и повторить
+      if (_overloaded(r.statusCode)) {
+        // перегрузка — сразу другая модель; если и она занята — подождать
+        cur = _otherModel(cur);
+        if (attempt > 0) await Future.delayed(Duration(seconds: 5 + attempt * 5));
         continue;
       }
       if (r.statusCode != 200) return null;
@@ -277,13 +310,14 @@ Future<List<String>?> geminiCategorize(List<String> names) async {
     ],
     'generationConfig': {'temperature': 0, 'maxOutputTokens': 20 * names.length + 50, 'responseMimeType': 'application/json'},
   });
-  final start = int.tryParse(store.settings['gemVariant'] ?? '') ?? 0;
-  for (var attempt = 0; attempt < 4; attempt++) {
-    final (model, _) = _variants[start % _variants.length];
+  var cur = (int.tryParse(store.settings['gemVariant'] ?? '') ?? 0) % _variants.length;
+  for (var attempt = 0; attempt < 5; attempt++) {
+    final (model, _) = _variants[cur];
     try {
       final r = await _post(model, key, body);
-      if (r.statusCode == 429 || r.statusCode >= 500) {
-        await Future.delayed(Duration(seconds: 10 + attempt * 10));
+      if (_overloaded(r.statusCode)) {
+        cur = _otherModel(cur);
+        if (attempt > 0) await Future.delayed(Duration(seconds: 5 + attempt * 5));
         continue;
       }
       if (r.statusCode != 200) return null;

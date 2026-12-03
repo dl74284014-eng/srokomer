@@ -50,7 +50,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!mounted) return;
     setState(() {
       busyG = false;
-      gemStatus = err == null ? t('key_ok') : '❌ $err';
+      gemStatus = err == null ? t('key_ok') : err == 'BUSY' ? t('key_busy') : '❌ $err';
     });
   }
 
