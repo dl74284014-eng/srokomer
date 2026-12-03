@@ -45,6 +45,7 @@ class _ItemFormPageState extends State<ItemFormPage> {
   bool readingDate = false;
   int _readRun = 0, _dateRun = 0;
   bool get _busy => reading || readingDate || cleaning;
+  bool get _locked => _busy || expiry.isEmpty; // «Сохранить» — только когда есть срок
   List<String> altNames = [];
   bool cleaning = false;
   late int qty;
@@ -716,17 +717,18 @@ class _ItemFormPageState extends State<ItemFormPage> {
                 Expanded(
                   child: FilledButton(
                     style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
-                    onPressed: saving || _busy ? null : _save,
+                    onPressed: saving || _locked ? null : _save,
                     child: _busy && !saving
                         ? Row(mainAxisSize: MainAxisSize.min, children: [
                             const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.5)),
                             const SizedBox(width: 10),
                             Text(t('recognizing'), style: const TextStyle(fontSize: 16)),
                           ])
-                        : Text(saving ? t('saving') : t('save'), style: const TextStyle(fontSize: 17)),
+                        : Text(saving ? t('saving') : expiry.isEmpty ? t('need_date') : t('save'),
+                            style: const TextStyle(fontSize: 17)),
                   ),
                 ),
-                if (_busy && !saving) ...[
+                if (_locked && !saving) ...[
                   const SizedBox(width: 8),
                   OutlinedButton(
                     style: OutlinedButton.styleFrom(
