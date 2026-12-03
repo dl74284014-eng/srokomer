@@ -110,12 +110,14 @@ class _ItemFormPageState extends State<ItemFormPage> {
 
   /// Камера — своя (звук/разговор не прерываются); галерея — системная.
   Future<XFile?> _shoot({bool camera = true}) async {
+    var src = ImageSource.gallery;
     if (camera) {
       final p = await takePhoto(context);
-      return p == null ? null : XFile(p);
+      if (p != sysCamera) return p == null ? null : XFile(p);
+      src = ImageSource.camera; // запасной вариант: системная камера
     }
     return picker.pickImage(
-        source: ImageSource.gallery,
+        source: src,
         maxWidth: 1024, // меньше фото — быстрее отправка и ответ Gemini, текст названия читается
         maxHeight: 1024,
         imageQuality: 78,

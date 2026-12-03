@@ -15,6 +15,9 @@ import 'l10n.dart';
 Future<String?> takePhoto(BuildContext context) =>
     Navigator.of(context).push<String>(MaterialPageRoute(builder: (_) => const PhotoCameraPage()));
 
+/// Ответ «открыть обычную (системную) камеру».
+const sysCamera = '::system::';
+
 class PhotoCameraPage extends StatefulWidget {
   const PhotoCameraPage({super.key});
   @override
@@ -33,7 +36,11 @@ class _PhotoCameraPageState extends State<PhotoCameraPage> with WidgetsBindingOb
     _init();
   }
 
+  int _tries = 0;
+
   Future<void> _init() async {
+    // камера могла ещё не освободиться после сканера штрих-кода — даём ей мгновение и пробуем снова
+    await Future.delayed(Duration(milliseconds: _tries == 0 ? 250 : 600));
     try {
       final cams = await availableCameras();
       if (cams.isEmpty) throw 'no camera';
@@ -41,6 +48,15 @@ class _PhotoCameraPageState extends State<PhotoCameraPage> with WidgetsBindingOb
       final ctrl = CameraController(back, ResolutionPreset.veryHigh,
           enableAudio: false, imageFormatGroup: ImageFormatGroup.jpeg);
       await ctrl.initialize();
+      ctrl.addListener(() {
+        if (ctrl.value.hasError && mounted && c == ctrl && _tries < 4) {
+          _tries++;
+          c = null;
+          ctrl.dispose();
+          setState(() {});
+          _init();
+        }
+      });
       try {
         await ctrl.setFlashMode(FlashMode.off);
         await ctrl.setFocusMode(FocusMode.auto);
@@ -51,7 +67,13 @@ class _PhotoCameraPageState extends State<PhotoCameraPage> with WidgetsBindingOb
       }
       setState(() => c = ctrl);
     } catch (e) {
-      if (mounted) setState(() => error = '$e');
+      if (!mounted) return;
+      if (_tries < 4) {
+        _tries++;
+        _init();
+        return;
+      }
+      setState(() => error = '$e');
     }
   }
 
@@ -149,6 +171,14 @@ class _PhotoCameraPageState extends State<PhotoCameraPage> with WidgetsBindingOb
       backgroundColor: Colors.black,
       body: SafeArea(
         child: Column(children: [
+          Align(
+            alignment: hand == 'left' ? Alignment.centerLeft : Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () => Navigator.pop(context, sysCamera),
+              icon: const Icon(Icons.photo_camera_outlined, color: Colors.white70, size: 18),
+              label: Text(t('sys_camera'), style: const TextStyle(color: Colors.white70)),
+            ),
+          ),
           Expanded(
             child: ctrl == null || !ctrl.value.isInitialized
                 ? Center(

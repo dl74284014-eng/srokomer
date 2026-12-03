@@ -38,10 +38,18 @@ class _ScannerPageState extends State<ScannerPage> {
       if (v != null && v.trim().isNotEmpty) {
         done = true;
         HapticFeedback.mediumImpact();
-        Navigator.of(context).pop(v.trim());
+        _leave(v.trim());
         return;
       }
     }
+  }
+
+  /// Сначала освободить камеру, потом закрыть — иначе следующая камера (фото товара) открывается чёрной.
+  Future<void> _leave([String? value]) async {
+    try {
+      await ctrl.stop();
+    } catch (_) {}
+    if (mounted) Navigator.of(context).pop(value);
   }
 
   Future<void> _typeCode() async {
@@ -148,7 +156,7 @@ class _ScannerPageState extends State<ScannerPage> {
                           child: FilledButton.tonal(
                             onPressed: () {
                               done = true;
-                              Navigator.pop(context, ScannerPage.manual);
+                              _leave(ScannerPage.manual);
                             },
                             child: Text(t('no_code')),
                           ),
