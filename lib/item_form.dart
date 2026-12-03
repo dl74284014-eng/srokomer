@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'l10n.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'camera_page.dart';
 import 'clean_photo.dart';
 import 'gemini.dart';
 import 'item_tile.dart';
@@ -107,12 +108,19 @@ class _ItemFormPageState extends State<ItemFormPage> {
         duration: const Duration(seconds: 3),
       ));
 
-  Future<XFile?> _shoot({bool camera = true}) => picker.pickImage(
-        source: camera ? ImageSource.camera : ImageSource.gallery,
+  /// Камера — своя (звук/разговор не прерываются); галерея — системная.
+  Future<XFile?> _shoot({bool camera = true}) async {
+    if (camera) {
+      final p = await takePhoto(context);
+      return p == null ? null : XFile(p);
+    }
+    return picker.pickImage(
+        source: ImageSource.gallery,
         maxWidth: 1024, // меньше фото — быстрее отправка и ответ Gemini, текст названия читается
         maxHeight: 1024,
         imageQuality: 78,
       );
+  }
 
   /// Главное фото товара: сохраняем его и сразу берём с него название и описание
   /// (заменяет старое после подтверждения «Это название?»).
