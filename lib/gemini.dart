@@ -93,7 +93,17 @@ Future<http.Response> _post(String model, String key, String body) async {
 }
 
 /// null — ключа нет или не удалось (тогда используется ML Kit).
-Future<GeminiResult?> geminiRead(String imagePath) async {
+/// Только срок годности — короткий запрос и короткий ответ (быстрее).
+String _datePrompt() {
+  final n = DateTime.now();
+  final today = '${n.year}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}';
+  return 'Photo of a Korean product package. Find the EXPIRY / best-before date '
+      '(유통기한, 소비기한, 까지, EXP, BB, BEST BEFORE). Ignore manufacturing date (제조일자, 제조, MFD, PROD). '
+      'Two-digit years mean 20YY. Today is $today. '
+      'Answer ONLY JSON: {"expiry":"YYYY-MM-DD","expiry_raw":"as printed"}; if no expiry date is visible: {"expiry":""}';
+}
+
+Future<GeminiResult?> geminiRead(String imagePath, {bool dateOnly = false}) async {
   lastGeminiMs = 0;
   final key = store.geminiKey;
   if (key.isEmpty || key == _rejectedKey) return null; // сразу встроенное распознавание
@@ -107,7 +117,7 @@ Future<GeminiResult?> geminiRead(String imagePath) async {
       'contents': [
         {
           'parts': [
-            {'text': _prompt()},
+            {'text': dateOnly ? _datePrompt() : _prompt()},
             {
               'inline_data': {'mime_type': 'image/jpeg', 'data': b64}
             },
@@ -116,7 +126,7 @@ Future<GeminiResult?> geminiRead(String imagePath) async {
       ],
       'generationConfig': {
         'temperature': 0,
-        'maxOutputTokens': 180,
+        'maxOutputTokens': dateOnly ? 50 : 180,
         'responseMimeType': 'application/json',
         if (thinking != null) 'thinkingConfig': thinking,
       },

@@ -235,24 +235,45 @@ class _ItemFormPageState extends State<ItemFormPage> {
   }
 
   // ---------- считать срок годности ----------
+  /// Срок с отдельного фото — в фоне, без вопросов. Телефон читает мгновенно,
+  /// Gemini (короткий запрос только про срок) параллельно уточняет.
   Future<void> _ocrDate() async {
     final x = await _shoot();
     if (x == null || !mounted) return;
     final runId = ++_dateRun;
     setState(() => readingDate = true);
-    final mlF = ocrLines(x.path).catchError((_) => <OcrLine>[]);
-    var iso = '';
+    final gF = geminiRead(x.path, dateOnly: true)
+        .timeout(const Duration(seconds: 20))
+        .then((g) => g?.expiry ?? '')
+        .catchError((_) => '');
+    var ml = '';
     try {
-      final g = await geminiRead(x.path).timeout(const Duration(seconds: 25));
-      if (g != null) iso = g.expiry;
+      ml = findExpiry(await ocrLines(x.path))?.iso ?? '';
     } catch (_) {}
-    if (iso.isEmpty) iso = findExpiry(await mlF)?.iso ?? '';
     if (!mounted || runId != _dateRun) return;
+    if (ml.isNotEmpty) {
+      // сразу ставим — кнопка «Добавить товар» разблокируется
+      setState(() {
+        expiry = ml;
+        readingDate = false;
+      });
+      _snack('✓ ${t('until')} ${fmtDate(ml)} · ${leftText(daysLeft(ml))}');
+    }
+    final gi = await gF;
+    if (!mounted || runId != _dateRun) return;
+    if (ml.isNotEmpty) {
+      // Gemini прочитал иначе, а вы дату не меняли — исправляем
+      if (gi.isNotEmpty && gi != ml && expiry == ml) {
+        setState(() => expiry = gi);
+        _snack('✓ ${t('date_fixed')}: ${fmtDate(gi)} · ${leftText(daysLeft(gi))}');
+      }
+      return;
+    }
     setState(() {
       readingDate = false;
-      if (iso.isNotEmpty) expiry = iso;
+      if (gi.isNotEmpty) expiry = gi;
     });
-    _snack(iso.isNotEmpty ? '✓ ${t('until')} ${fmtDate(iso)} · ${leftText(daysLeft(iso))}' : '✗ ${t('read_fail_date')}');
+    _snack(gi.isNotEmpty ? '✓ ${t('until')} ${fmtDate(gi)} · ${leftText(daysLeft(gi))}' : '✗ ${t('read_fail_date')}');
   }
 
   Future<void> _pickDate() async {
