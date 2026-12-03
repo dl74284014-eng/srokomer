@@ -41,6 +41,9 @@ class _ItemFormPageState extends State<ItemFormPage> {
   final FocusNode nameFocus = FocusNode();
   late String category, expiry, photo;
   String origPhoto = ''; // фото с фоном (до «как сканер»)
+  bool reading = false; // идёт распознавание в фоне
+  int _readRun = 0;
+  List<String> altNames = [];
   bool cleaning = false;
   late int qty;
   late bool mute;
@@ -166,72 +169,107 @@ class _ItemFormPageState extends State<ItemFormPage> {
   Future<void> _ocrName([String? givenPath]) async {
     final String? path = givenPath ?? (await _shoot())?.path;
     if (path == null || !mounted) return;
-    // Параллельно: мгновенное распознавание на телефоне + точное через Gemini.
-    // Окно «Это название?» показывается сразу и уточняется, когда придёт ответ Gemini.
-    final text = ValueNotifier<String?>(null);
-    final refining = ValueNotifier<bool>(true);
-    var alts = <String>[];
-    var gExp = '';
-    var mlDone = false, gDone = false;
-    void finish() {
-      if (mlDone && gDone) refining.value = false;
+    // Всё в фоне: Gemini (точно) + телефон (запасной вариант). Окно — только если не прочиталось.
+    final nameBefore = name.text;
+    final runId = ++_readRun;
+    setState(() => reading = true);
+    // Снятое фото оставляем у товара в любом случае
+    if (photo.isEmpty) {
+      final saved = await store.savePhotoFile(path, itemId: widget.item.id);
+      if (mounted && photo.isEmpty) setState(() => photo = saved);
     }
-
-    ocrLines(path).then((lines) {
+    final mlF = ocrLines(path).catchError((_) => <OcrLine>[]);
+    GeminiResult? g;
+    try {
+      g = await geminiRead(path).timeout(const Duration(seconds: 25));
+    } catch (_) {}
+    String? best;
+    var alts = <String>[];
+    var gCat = 'other';
+    var gExp = '';
+    if (g != null && g.names.isNotEmpty) {
+      best = g.names.first;
+      alts = [...g.names];
+      gCat = g.category;
+    }
+    if (g != null) gExp = g.expiry;
+    if (best == null || gExp.isEmpty) {
+      final lines = await mlF;
       final c = nameCandidates(lines);
       alts = [...alts, ...c.where((e) => !alts.contains(e))];
-      if (text.value == null && c.isNotEmpty) text.value = c.first;
-    }).catchError((_) {}).whenComplete(() {
-      mlDone = true;
-      finish();
-    });
-    var gotGemini = false;
-    String gCat = 'other';
-    geminiRead(path).then((g) {
-      if (g != null && g.names.isNotEmpty) {
-        gotGemini = true;
-        gCat = g.category;
-        text.value = g.names.first;
-        alts = [...g.names, ...alts.where((e) => !g.names.contains(e))];
-        gExp = g.expiry;
-      }
-    }).catchError((_) {}).whenComplete(() {
-      gDone = true;
-      // Gemini ответил — дальше ждать телефонное распознавание незачем
-      if (gotGemini) mlDone = true;
-      finish();
-    });
-
-    String? chosen;
-    final ans = await askLive(context, title: t('is_name_q'), text: text, refining: refining, imagePath: path);
-    if (!mounted) return;
-    if (ans == true) {
-      chosen = text.value;
-    } else if (ans == false) {
-      final rest = alts.where((e) => e != text.value).toList();
-      if (rest.isNotEmpty) chosen = await pickOne(context, t('pick_variant'), rest);
+      best ??= c.isNotEmpty ? c.first : null;
+      if (gExp.isEmpty) gExp = findExpiry(lines)?.iso ?? '';
     }
-    if (chosen != null && expiry.isEmpty && gExp.isNotEmpty) {
-      setState(() => expiry = gExp);
-      _snack('${t('valid_until')}: ${fmtDate(gExp)} ✓');
-    }
-    // Снятое фото оставляем у товара, даже если название не подошло (раньше оно терялось)
-    final saved = photo.isEmpty ? await store.savePhotoFile(path, itemId: widget.item.id) : photo;
-    if (!mounted) return;
-    if (photo.isEmpty) setState(() => photo = saved);
-    if (chosen == null || chosen.isEmpty) {
-      nameFocus.requestFocus();
-      return;
-    }
-    final String picked = chosen;
+    if (!mounted || runId != _readRun) return;
+    final typed = name.text != nameBefore && name.text.trim().isNotEmpty; // пока ждали, ввели сами
+    var gotName = false, gotDate = false;
+    final String? b0 = best;
+    final exp0 = gExp;
     setState(() {
-      name.text = picked;
-      photo = saved;
+      reading = false;
+      if (b0 != null && b0.isNotEmpty && !typed) {
+        name.text = b0;
+        gotName = true;
+        altNames = alts.where((e) => e != b0).toList();
+        if (!catManual) {
+          final c = gCat != 'other' ? gCat : guessCategory(b0);
+          if (c != 'other') category = c;
+        }
+      }
+      if (expiry.isEmpty && exp0.isNotEmpty) {
+        expiry = exp0;
+        gotDate = true;
+      }
     });
-    // Категория: ставим сразу (Gemini или словарь), без вопроса — поменять можно вручную
-    if (!catManual && mounted) {
-      final c = gCat != 'other' ? gCat : guessCategory(picked);
-      if (c != 'other') setState(() => category = c);
+    final noName = name.text.trim().isEmpty;
+    final noDate = expiry.isEmpty;
+    if (noName || noDate) {
+      await _readFail(noName: noName, noDate: noDate);
+    } else if (gotName || gotDate) {
+      _snack([
+        if (gotName) '✓ ${name.text}',
+        if (gotDate) '✓ ${t('until')} ${fmtDate(expiry)}',
+      ].join('\n'));
+    }
+  }
+
+  /// Окно «не удалось прочитать» — что делать дальше.
+  Future<void> _readFail({required bool noName, required bool noDate}) async {
+    final title = noName && noDate
+        ? t('read_fail_both')
+        : noName
+            ? t('read_fail_name')
+            : t('read_fail_date');
+    Widget opt(BuildContext ctx, String v, IconData ic, String label) => ListTile(
+          leading: Icon(ic),
+          title: Text(label),
+          onTap: () => Navigator.pop(ctx, v),
+        );
+    final r = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        contentPadding: const EdgeInsets.fromLTRB(8, 16, 8, 8),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (noName) opt(ctx, 'retake', Icons.photo_camera_outlined, t('read_retake')),
+          if (noName) opt(ctx, 'type', Icons.keyboard_outlined, t('read_type')),
+          if (noDate) opt(ctx, 'datephoto', Icons.document_scanner_outlined, t('read_date_photo')),
+          if (noDate) opt(ctx, 'datepick', Icons.event, t('read_date_pick')),
+        ]),
+        actionsAlignment: dialogAlign,
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t('later')))],
+      ),
+    );
+    if (!mounted) return;
+    switch (r) {
+      case 'retake':
+        await _changePhoto(true);
+      case 'type':
+        nameFocus.requestFocus();
+      case 'datephoto':
+        await _ocrDate();
+      case 'datepick':
+        await _pickDate();
     }
   }
 
@@ -528,8 +566,14 @@ class _ItemFormPageState extends State<ItemFormPage> {
                 textCapitalization: TextCapitalization.sentences,
                 decoration: InputDecoration(
                   labelText: t('name'),
-                  hintText: t('name_hint'),
+                  hintText: reading ? t('reading_bg') : t('name_hint'),
                   border: const OutlineInputBorder(),
+                  suffixIcon: reading
+                      ? const Padding(
+                          padding: EdgeInsets.all(14),
+                          child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.5)),
+                        )
+                      : null,
                 ),
               ),
             ),
@@ -543,7 +587,25 @@ class _ItemFormPageState extends State<ItemFormPage> {
               ),
             ),
           ]),
-          const SizedBox(height: 8),
+          if (!reading && altNames.isNotEmpty)
+            Align(
+              alignment: _btnLeft ? Alignment.centerLeft : Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () async {
+                  final c = await pickOne(context, t('pick_variant'), altNames);
+                  if (c != null && mounted) {
+                    setState(() {
+                      altNames = [name.text, ...altNames.where((e) => e != c)].where((e) => e.trim().isNotEmpty).toList();
+                      name.text = c;
+                    });
+                  }
+                },
+                icon: const Icon(Icons.swap_horiz, size: 18),
+                label: Text(t('other_variants')),
+              ),
+            )
+          else
+            const SizedBox(height: 8),
           TextField(
             controller: nameRu,
             decoration: InputDecoration(
@@ -563,7 +625,7 @@ class _ItemFormPageState extends State<ItemFormPage> {
                 style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
                 onPressed: _pickDate,
                 icon: const Icon(Icons.event),
-                label: Text(expiry.isEmpty ? t('pick_date') : fmtDate(expiry),
+                label: Text(expiry.isEmpty ? (reading ? t('reading_date') : t('pick_date')) : fmtDate(expiry),
                     style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
               ),
             ),
