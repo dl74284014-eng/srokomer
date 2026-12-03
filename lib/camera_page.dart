@@ -189,12 +189,22 @@ class _PhotoCameraPageState extends State<PhotoCameraPage> with WidgetsBindingOb
                             child: Text(error, style: const TextStyle(color: Colors.white)),
                           ))
                 : Center(
+                    // кадр 3:4 — ровно то, что попадёт на фото (как у обычной камеры)
                     child: AspectRatio(
-                      aspectRatio: 1 / ctrl.value.aspectRatio,
+                      aspectRatio: 3 / 4,
                       child: LayoutBuilder(
                         builder: (_, box) => GestureDetector(
                           onTapUp: (d) => _focus(d, box),
-                          child: CameraPreview(ctrl),
+                          child: ClipRect(
+                            child: FittedBox(
+                              fit: BoxFit.cover,
+                              child: SizedBox(
+                                width: 1000,
+                                height: 1000 * ctrl.value.aspectRatio,
+                                child: CameraPreview(ctrl),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -217,22 +227,33 @@ class _PhotoCameraPageState extends State<PhotoCameraPage> with WidgetsBindingOb
 /// Отдельная функция: в фоновый поток уходят только две строки (а не камера целиком).
 Future<void> _shrinkAsync(String src, String out) => Isolate.run(() => _shrink(src, out));
 
-/// Уменьшить до длинной стороны 1024 px с учётом поворота (как раньше делала системная камера).
+/// Вырезать по центру кадр 3:4 и уменьшить до 768×1024 — как раньше было у обычной камеры
+/// (шире кадр — больше деталей текста для распознавания).
 void _shrink(String src, String out) {
   final bytes = File(src).readAsBytesSync();
-  var im = img.decodeImage(bytes);
+  var im = img.decodeJpg(bytes) ?? img.decodeImage(bytes);
   if (im == null) {
     File(src).copySync(out);
     return;
   }
   im = img.bakeOrientation(im);
-  final long = max(im.width, im.height);
-  if (long > 1024) {
-    im = im.width >= im.height
-        ? img.copyResize(im, width: 1024, interpolation: img.Interpolation.average)
-        : img.copyResize(im, height: 1024, interpolation: img.Interpolation.average);
+  final portrait = im.height >= im.width;
+  // целевое соотношение 3:4 (или 4:3 для горизонтального)
+  final w = im.width, h = im.height;
+  final tw = portrait ? 3 : 4, th = portrait ? 4 : 3;
+  var cw = w, ch = h;
+  if (w * th > h * tw) {
+    cw = (h * tw / th).round();
+  } else {
+    ch = (w * th / tw).round();
   }
-  File(out).writeAsBytesSync(img.encodeJpg(im, quality: 80));
+  if (cw != w || ch != h) im = img.copyCrop(im, x: (w - cw) ~/ 2, y: (h - ch) ~/ 2, width: cw, height: ch);
+  if (max(im.width, im.height) > 1024) {
+    im = portrait
+        ? img.copyResize(im, height: 1024, interpolation: img.Interpolation.linear)
+        : img.copyResize(im, width: 1024, interpolation: img.Interpolation.linear);
+  }
+  File(out).writeAsBytesSync(img.encodeJpg(im, quality: 82));
   try {
     File(src).deleteSync();
   } catch (_) {}

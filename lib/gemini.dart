@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -89,7 +90,7 @@ final cats_ = cats.map((c) => c.k).toList();
 bool _keyInQuery = false;
 String _rejectedKey = ''; // ключ отклонён — до смены ключа не тратим время на Gemini // запомнить, если ключ принимается только в адресе запроса
 
-Future<http.Response> _post(String model, String key, String body) async {
+Future<http.Response> _post(String model, String key, String body, {Duration timeout = const Duration(seconds: 15)}) async {
   Future<http.Response> send(bool inQuery) => _client
       .post(
         Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'
@@ -97,7 +98,7 @@ Future<http.Response> _post(String model, String key, String body) async {
         headers: {if (!inQuery) 'x-goog-api-key': key, 'Content-Type': 'application/json'},
         body: body,
       )
-      .timeout(const Duration(seconds: 15));
+      .timeout(timeout);
   var r = await send(_keyInQuery);
   if (r.statusCode == 401 && !_keyInQuery) {
     final r2 = await send(true);
@@ -152,7 +153,14 @@ Future<GeminiResult?> geminiRead(String imagePath, {bool dateOnly = false}) asyn
       },
     });
     try {
-      final r = await _post(model, key, body);
+      final http.Response r;
+      try {
+        // модель «зависла» (перегрузка) — не ждём долго, сразу другая
+        r = await _post(model, key, body, timeout: const Duration(seconds: 9));
+      } on TimeoutException {
+        busy.add(model);
+        continue;
+      }
       // 400/404 — эта модель или настройка не подходит: следующий вариант
       if (r.statusCode == 400 || r.statusCode == 404) {
         incompat = true;
