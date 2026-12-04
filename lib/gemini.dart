@@ -22,17 +22,13 @@ class GeminiResult {
 // Варианты (модель + настройки) от самого быстрого. Первый сработавший запоминается,
 // чтобы в следующий раз не тратить время на неподходящие.
 const _variants = <(String, Map<String, Object>?)>[
-  // актуальные модели (Gemini 3.x): у них настройка «думания» — thinkingLevel
-  ('gemini-3.1-flash-lite', {'thinkingLevel': 'minimal'}),
-  ('gemini-3.5-flash-lite', {'thinkingLevel': 'minimal'}),
-  ('gemini-flash-lite-latest', {'thinkingLevel': 'minimal'}),
-  ('gemini-flash-lite-latest', null),
+  // по результатам проверки 04.12.2026: 3.5-flash — самая быстрая (1.9 с), 3.5-flash-lite — запасная
   ('gemini-3.5-flash', {'thinkingLevel': 'minimal'}),
-  ('gemini-flash-latest', {'thinkingLevel': 'minimal'}),
+  ('gemini-3.5-flash-lite', {'thinkingLevel': 'minimal'}),
+  ('gemini-flash-lite-latest', null),
+  ('gemini-3.1-flash-lite', {'thinkingLevel': 'minimal'}),
+  ('gemini-flash-lite-latest', {'thinkingLevel': 'minimal'}),
   ('gemini-flash-latest', null),
-  // старые (могут быть уже отключены Google)
-  ('gemini-2.5-flash-lite', {'thinkingBudget': 0}),
-  ('gemini-2.5-flash', {'thinkingBudget': 0}),
 ];
 
 /// Текст последней ошибки по каждому варианту — для диагностики.
