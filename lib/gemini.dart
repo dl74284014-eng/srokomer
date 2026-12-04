@@ -22,18 +22,21 @@ class GeminiResult {
 // Варианты (модель + настройки) от самого быстрого. Первый сработавший запоминается,
 // чтобы в следующий раз не тратить время на неподходящие.
 const _variants = <(String, Map<String, Object>?)>[
-  ('gemini-flash-lite-latest', {'thinkingBudget': 0}),
+  // актуальные модели (Gemini 3.x): у них настройка «думания» — thinkingLevel
+  ('gemini-3.1-flash-lite', {'thinkingLevel': 'minimal'}),
+  ('gemini-3.5-flash-lite', {'thinkingLevel': 'minimal'}),
   ('gemini-flash-lite-latest', {'thinkingLevel': 'minimal'}),
-  ('gemini-2.5-flash-lite', {'thinkingBudget': 0}),
   ('gemini-flash-lite-latest', null),
+  ('gemini-3.5-flash', {'thinkingLevel': 'minimal'}),
   ('gemini-flash-latest', {'thinkingLevel': 'minimal'}),
-  ('gemini-flash-latest', {'thinkingBudget': 0}),
   ('gemini-flash-latest', null),
-  // запасные модели — если основные перегружены (ошибка 503)
+  // старые (могут быть уже отключены Google)
+  ('gemini-2.5-flash-lite', {'thinkingBudget': 0}),
   ('gemini-2.5-flash', {'thinkingBudget': 0}),
-  ('gemini-2.0-flash', null),
-  ('gemini-2.0-flash-lite', null),
 ];
+
+/// Текст последней ошибки по каждому варианту — для диагностики.
+final _errMsg = <int, String>{};
 
 /// Перегрузка / лимит у Google — временно: пробуем другую модель.
 bool _overloaded(int code) => code == 429 || code >= 500;
@@ -164,20 +167,31 @@ Future<Object?> _readOnce(int idx, String key, String b64, bool dateOnly, Durati
     ],
     'generationConfig': {
       'temperature': 0,
-      'maxOutputTokens': dateOnly ? 50 : 150,
+      'maxOutputTokens': dateOnly ? 512 : 1024, // запас: у новых моделей «размышления» тоже входят в лимит
       'responseMimeType': 'application/json',
       if (thinking != null) 'thinkingConfig': thinking,
     },
   });
   try {
     final r = await _post(model, key, body, timeout: timeout);
-    if (r.statusCode != 200) return r.statusCode;
+    if (r.statusCode != 200) {
+      final b = utf8.decode(r.bodyBytes, allowMalformed: true);
+      final m = RegExp(r'"message":\s*"([^"]*)"').firstMatch(b);
+      _errMsg[idx] = 'HTTP ${r.statusCode} ${m?.group(1) ?? ''}';
+      return r.statusCode;
+    }
     final j = jsonDecode(utf8.decode(r.bodyBytes));
     final parts = j['candidates']?[0]?['content']?['parts'];
-    if (parts is! List) return 0;
+    if (parts is! List) {
+      _errMsg[idx] = 'empty answer (${j['candidates']?[0]?['finishReason'] ?? j['promptFeedback']?['blockReason'] ?? '?'})';
+      return 0;
+    }
     final text = parts.map((p) => (p is Map && p['thought'] != true ? (p['text'] ?? '') : '').toString()).join();
     final mm = RegExp(r'\{[\s\S]*\}').firstMatch(text);
-    if (mm == null) return 0;
+    if (mm == null) {
+      _errMsg[idx] = 'no JSON (${j['candidates']?[0]?['finishReason'] ?? '?'})';
+      return 0;
+    }
     final o = jsonDecode(mm.group(0)!) as Map;
     var exp = (o['expiry'] ?? '').toString().trim();
     if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(exp) || parseIso(exp) == null) exp = '';
@@ -185,8 +199,10 @@ Future<Object?> _readOnce(int idx, String key, String b64, bool dateOnly, Durati
     return GeminiResult(dateOnly ? <String>[] : _namesFrom(o), catMap.containsKey(cat) ? cat : 'other', exp,
         (o['expiry_raw'] ?? '').toString());
   } on TimeoutException {
+    _errMsg[idx] = 'timeout';
     return 504;
-  } catch (_) {
+  } catch (e) {
+    _errMsg[idx] = '$e';
     return 0;
   }
 }
@@ -272,7 +288,7 @@ Future<String?> testGeminiKey(String key) async {
                   ]
                 }
               ],
-              'generationConfig': {'maxOutputTokens': 5, if (thinking != null) 'thinkingConfig': thinking},
+              'generationConfig': {'maxOutputTokens': 300, if (thinking != null) 'thinkingConfig': thinking},
             }));
       if (r.statusCode == 200) return null;
       final b = utf8.decode(r.bodyBytes);
@@ -322,7 +338,7 @@ Future<List<String>?> geminiReadNames(List<String> paths) async {
       ],
       'generationConfig': {
         'temperature': 0,
-        'maxOutputTokens': 120 * paths.length + 50,
+        'maxOutputTokens': 200 * paths.length + 800,
         'responseMimeType': 'application/json',
         if (thinking != null) 'thinkingConfig': thinking,
       },
@@ -369,7 +385,7 @@ Future<List<String>?> geminiCategorize(List<String> names) async {
         ]
       }
     ],
-    'generationConfig': {'temperature': 0, 'maxOutputTokens': 20 * names.length + 50, 'responseMimeType': 'application/json'},
+    'generationConfig': {'temperature': 0, 'maxOutputTokens': 30 * names.length + 800, 'responseMimeType': 'application/json'},
   });
   var cur = (int.tryParse(store.settings['gemVariant'] ?? '') ?? 0) % _variants.length;
   for (var attempt = 0; attempt < 5; attempt++) {
@@ -409,4 +425,40 @@ String geminiWhy(bool ko) {
   if (c.contains(401) || c.contains(403)) return ko ? '키 오류' : 'ключ не принят';
   if (c.isNotEmpty && c.every((e) => e == 0)) return ko ? '응답 없음 (인터넷?)' : 'нет ответа (интернет?)';
   return c.isEmpty ? '' : 'HTTP ${c.toSet().join(', ')}';
+}
+
+
+/// Диагностика: настоящий запрос распознавания (тестовая картинка с текстом) к каждой модели.
+/// Возвращает строки отчёта; самая быстрая рабочая модель запоминается и используется дальше.
+Future<List<String>> geminiDiagnose(String key, String testJpgPath) async {
+  final out = <String>[];
+  final b64 = base64Encode(await File(testJpgPath).readAsBytes());
+  final seen = <String>{};
+  int? best;
+  var bestMs = 1 << 30;
+  for (var i = 0; i < _variants.length; i++) {
+    final (model, thinking) = _variants[i];
+    final tag = '$model${thinking == null ? '' : ' (${thinking.values.first})'}';
+    if (!seen.add(tag)) continue;
+    final sw = Stopwatch()..start();
+    final r = await _readOnce(i, key, b64, false, const Duration(seconds: 25));
+    final ms = sw.elapsedMilliseconds;
+    if (r is GeminiResult) {
+      out.add('✅ $tag — ${(ms / 1000).toStringAsFixed(1)}s — «${r.names.isEmpty ? '' : r.names.first}»');
+      if (ms < bestMs) {
+        bestMs = ms;
+        best = i;
+      }
+    } else {
+      out.add('❌ $tag — ${_errMsg[i] ?? r}');
+      if (r == 401 || r == 403) break; // ключ не принят — дальше смысла нет
+    }
+  }
+  if (best != null) {
+    store.settings['gemVariant'] = '$best';
+    await store.save();
+    _rejectedKey = '';
+    out.insert(0, '⭐ ${_variants[best].$1} — ${(bestMs / 1000).toStringAsFixed(1)}s');
+  }
+  return out;
 }

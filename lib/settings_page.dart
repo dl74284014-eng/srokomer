@@ -1,3 +1,6 @@
+import 'package:path_provider/path_provider.dart';
+import 'package:image/image.dart' as img;
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -45,12 +48,23 @@ class _SettingsPageState extends State<SettingsPage> {
     final k = gem.text.trim();
     await store.setSetting('geminiKey', k);
     if (k.isEmpty) return;
-    setState(() => busyG = true);
-    final err = await testGeminiKey(k);
+    setState(() {
+      busyG = true;
+      gemStatus = t('gem_diag_running');
+    });
+    // тестовая картинка с надписью — проверяем настоящее распознавание, а не только ключ
+    final dir = await getTemporaryDirectory();
+    final pic = img.Image(width: 480, height: 200);
+    img.fill(pic, color: img.ColorRgb8(255, 255, 255));
+    img.drawString(pic, 'COCA-COLA', font: img.arial48, x: 30, y: 40, color: img.ColorRgb8(200, 0, 0));
+    img.drawString(pic, 'ZERO 500ml', font: img.arial48, x: 30, y: 110, color: img.ColorRgb8(0, 0, 0));
+    final f = File('${dir.path}/gem_test.jpg')..writeAsBytesSync(img.encodeJpg(pic, quality: 90));
+    final lines = await geminiDiagnose(k, f.path);
     if (!mounted) return;
+    final ok = lines.any((l) => l.startsWith('✅'));
     setState(() {
       busyG = false;
-      gemStatus = err == null ? t('key_ok') : err == 'BUSY' ? t('key_busy') : '❌ $err';
+      gemStatus = '${ok ? t('key_ok') : t('gem_diag_fail')}\n${lines.join('\n')}';
     });
   }
 
