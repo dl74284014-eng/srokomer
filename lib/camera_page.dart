@@ -142,7 +142,6 @@ class _PhotoCameraPageState extends State<PhotoCameraPage> with WidgetsBindingOb
 
   @override
   Widget build(BuildContext context) {
-    final left = hand == 'left';
     final ctrl = c;
     final shutter = GestureDetector(
       onTap: _shoot,
@@ -212,10 +211,13 @@ class _PhotoCameraPageState extends State<PhotoCameraPage> with WidgetsBindingOb
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
+            // кнопка съёмки — под нужный палец: слева / по центру / справа (Настройки → расположение кнопок)
             child: Row(
-              textDirection: left ? TextDirection.rtl : TextDirection.ltr,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [closeBtn, shutter, torchBtn],
+              children: hand == 'left'
+                  ? [shutter, const Spacer(), torchBtn, const SizedBox(width: 16), closeBtn]
+                  : hand == 'right'
+                      ? [closeBtn, const SizedBox(width: 16), torchBtn, const Spacer(), shutter]
+                      : [torchBtn, const Spacer(), shutter, const Spacer(), closeBtn],
             ),
           ),
         ]),
