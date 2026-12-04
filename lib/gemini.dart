@@ -78,11 +78,11 @@ String _prompt() {
   return '''
 Korean supermarket product photo. Read the package. Return ONLY JSON:
 {"brand":"","product":"","series":"","size":"","category":"","expiry":""}
-brand = manufacturer/brand as printed (e.g. 해표, 농심, CJ 비비고, 오뚜기, 서울우유).
+brand = manufacturer/brand in Korean (e.g. 해표, 농심, CJ 비비고, 오뚜기, 서울우유, 코카콜라).
 product = the main product name, usually the biggest text (e.g. 감자전분, 신라면, 왕교자).
 series = product line / flavor / variant if printed (e.g. 맛있는 요리비법, 매운맛, 제로, 1급A), else "".
 size = weight/volume/count exactly as printed (e.g. 1kg, 500g, 1.5L, 120g×5, 10개입), else "".
-Copy text EXACTLY as printed, original language, no translation. Never invent; "" if not visible. No slogans, ingredients, nutrition.
+ALL text values MUST be in Korean (Hangul). If something is printed in English or another language, write the Korean name used in Korean stores (e.g. Coca-Cola → 코카콜라, Pringles → 프링글스, Original → 오리지널, Zero → 제로, Cham Sauce → 참소스). Keep numbers and units as is (500ml, 1.5L, 300g, 120g×5). Never invent; "" if not visible. No slogans, ingredients, nutrition.
 expiry = 소비기한/유통기한/까지/EXP date as YYYY-MM-DD (not 제조일/MFG), else "". Today $today.
 category = one key:
 $_catGuide
