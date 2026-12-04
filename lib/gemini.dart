@@ -74,15 +74,39 @@ String _prompt() {
   final today =
       '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
   return '''
-Korean supermarket product photo. Return ONLY JSON:
-{"names":["full name","shorter variant"],"category":"one key","expiry":"YYYY-MM-DD or empty","expiry_raw":"date as printed"}
-"names"[0] = everything that would be on a price tag, copied EXACTLY as printed (original language, no translation, keep special characters ®·%-+/&()): brand + product name + flavor/variant + size and count, e.g. "농심 신라면 120g×5", "서울우유 1급A 우유 1000ml", "CJ 비비고 왕교자 1.05kg".
-Size/weight/volume/count (ml, L, g, kg, 개, 개입, 입, 매, ×N) MUST be included if visible anywhere on the package.
-"names"[1] = short name without size. No slogans, ingredients, nutrition, addresses. Invent nothing.
-"expiry": 소비기한/유통기한/까지/EXP date, NOT 제조일/MFG. Dates look like YYYY.MM.DD or YY.MM.DD. Today $today.
-"category": choose the single best key for what the product IS (look at the photo and the name).
+Korean supermarket product photo. Read the package. Return ONLY JSON:
+{"brand":"","product":"","series":"","size":"","category":"","expiry":""}
+brand = manufacturer/brand as printed (e.g. 해표, 농심, CJ 비비고, 오뚜기, 서울우유).
+product = the main product name, usually the biggest text (e.g. 감자전분, 신라면, 왕교자).
+series = product line / flavor / variant if printed (e.g. 맛있는 요리비법, 매운맛, 제로, 1급A), else "".
+size = weight/volume/count exactly as printed (e.g. 1kg, 500g, 1.5L, 120g×5, 10개입), else "".
+Copy text EXACTLY as printed, original language, no translation. Never invent; "" if not visible. No slogans, ingredients, nutrition.
+expiry = 소비기한/유통기한/까지/EXP date as YYYY-MM-DD (not 제조일/MFG), else "". Today $today.
+category = one key:
 $_catGuide
 ''';
+}
+
+/// Название для ценника: производитель + название + серия + вес/объём (без повторов).
+List<String> _namesFrom(Map o) {
+  String f(String k) => (o[k] ?? '').toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  final brand = f('brand'), product = f('product'), series = f('series'), size = f('size');
+  final parts = <String>[];
+  void add(String x) {
+    if (x.isEmpty) return;
+    final low = parts.join(' ').toLowerCase();
+    if (low.contains(x.toLowerCase())) return;
+    parts.add(x);
+  }
+
+  add(brand);
+  add(series);
+  add(product);
+  add(size);
+  final full = parts.join(' ');
+  final short = [brand, product].where((e) => e.isNotEmpty).join(' ');
+  final old = ((o['names'] as List?) ?? []).map((e) => e.toString().trim());
+  return [full, short, product, ...old].where((e) => e.isNotEmpty).toSet().toList();
 }
 
 final cats_ = cats.map((c) => c.k).toList();
@@ -121,87 +145,107 @@ String _datePrompt() {
       'Answer ONLY JSON: {"expiry":"YYYY-MM-DD","expiry_raw":"as printed"}; if no expiry date is visible: {"expiry":""}';
 }
 
+/// Один запрос к одной модели. Возвращает результат, или код ошибки (int), или null.
+Future<Object?> _readOnce(int idx, String key, String b64, bool dateOnly, Duration timeout) async {
+  final (model, thinking) = _variants[idx];
+  final body = jsonEncode({
+    'contents': [
+      {
+        'parts': [
+          {'text': dateOnly ? _datePrompt() : _prompt()},
+          {
+            'inline_data': {'mime_type': 'image/jpeg', 'data': b64}
+          },
+        ]
+      }
+    ],
+    'generationConfig': {
+      'temperature': 0,
+      'maxOutputTokens': dateOnly ? 50 : 150,
+      'responseMimeType': 'application/json',
+      if (thinking != null) 'thinkingConfig': thinking,
+    },
+  });
+  try {
+    final r = await _post(model, key, body, timeout: timeout);
+    if (r.statusCode != 200) return r.statusCode;
+    final j = jsonDecode(utf8.decode(r.bodyBytes));
+    final parts = j['candidates']?[0]?['content']?['parts'];
+    if (parts is! List) return 0;
+    final text = parts.map((p) => (p is Map && p['thought'] != true ? (p['text'] ?? '') : '').toString()).join();
+    final mm = RegExp(r'\{[\s\S]*\}').firstMatch(text);
+    if (mm == null) return 0;
+    final o = jsonDecode(mm.group(0)!) as Map;
+    var exp = (o['expiry'] ?? '').toString().trim();
+    if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(exp) || parseIso(exp) == null) exp = '';
+    final cat = (o['category'] ?? '').toString().trim();
+    return GeminiResult(dateOnly ? <String>[] : _namesFrom(o), catMap.containsKey(cat) ? cat : 'other', exp,
+        (o['expiry_raw'] ?? '').toString());
+  } on TimeoutException {
+    return 504;
+  } catch (_) {
+    return 0;
+  }
+}
+
+/// Быстро и надёжно: запрос к основной модели; если она не ответила за 3 с —
+/// параллельно к другой модели. Берётся первый ответ. Если обе не смогли — остальные по очереди.
 Future<GeminiResult?> geminiRead(String imagePath, {bool dateOnly = false}) async {
   lastGeminiMs = 0;
   final key = store.geminiKey;
   if (key.isEmpty || key == _rejectedKey) return null; // сразу встроенное распознавание
   final sw = Stopwatch()..start();
   final b64 = base64Encode(await File(imagePath).readAsBytes());
-  final start = int.tryParse(store.settings['gemVariant'] ?? '') ?? 0;
-  final busy = <String>{}; // перегруженные сейчас модели
-  var incompat = false; // переход из-за неподходящей настройки (а не перегрузки)
-  for (var k = 0; k < _variants.length; k++) {
-    final idx = (start + k) % _variants.length;
-    final (model, thinking) = _variants[idx];
-    if (busy.contains(model)) continue;
-    final body = jsonEncode({
-      'contents': [
-        {
-          'parts': [
-            {'text': dateOnly ? _datePrompt() : _prompt()},
-            {
-              'inline_data': {'mime_type': 'image/jpeg', 'data': b64}
-            },
-          ]
+  final start = (int.tryParse(store.settings['gemVariant'] ?? '') ?? 0) % _variants.length;
+  final second = _otherModel(start);
+  final tried = <int>{start, second};
+
+  final done = Completer<GeminiResult?>();
+  var pending = 2;
+  final codes = <int>[];
+  void finish(Object? r) {
+    if (done.isCompleted) return;
+    if (r is GeminiResult) {
+      done.complete(r);
+      return;
+    }
+    if (r is int) codes.add(r);
+    if (--pending == 0) done.complete(null);
+  }
+
+  _readOnce(start, key, b64, dateOnly, const Duration(seconds: 20)).then(finish);
+  Future.delayed(const Duration(seconds: 3), () {
+    if (done.isCompleted) return;
+    _readOnce(second, key, b64, dateOnly, const Duration(seconds: 20)).then(finish);
+  });
+  var res = await done.future;
+
+  if (res == null) {
+    if (codes.contains(401) || codes.contains(403)) {
+      _rejectedKey = key;
+      return null;
+    }
+    // обе не смогли (не та модель / перегрузка) — остальные по очереди
+    for (var k = 1; k < _variants.length && res == null; k++) {
+      final idx = (start + k) % _variants.length;
+      if (tried.contains(idx)) continue;
+      tried.add(idx);
+      final r = await _readOnce(idx, key, b64, dateOnly, const Duration(seconds: 15));
+      if (r is GeminiResult) {
+        res = r;
+        // основная модель не подходит вообще (400/404) — запомнить рабочую
+        if (codes.every((c) => c == 400 || c == 404)) {
+          store.settings['gemVariant'] = '$idx';
+          store.save();
         }
-      ],
-      'generationConfig': {
-        'temperature': 0,
-        'maxOutputTokens': dateOnly ? 50 : 180,
-        'responseMimeType': 'application/json',
-        if (thinking != null) 'thinkingConfig': thinking,
-      },
-    });
-    try {
-      final http.Response r;
-      try {
-        // модель «зависла» (перегрузка) — не ждём долго, сразу другая
-        r = await _post(model, key, body, timeout: const Duration(seconds: 9));
-      } on TimeoutException {
-        busy.add(model);
-        continue;
-      }
-      // 400/404 — эта модель или настройка не подходит: следующий вариант
-      if (r.statusCode == 400 || r.statusCode == 404) {
-        incompat = true;
-        continue;
-      }
-      if (r.statusCode == 401 || r.statusCode == 403) {
+      } else if (r == 401 || r == 403) {
         _rejectedKey = key;
         return null;
       }
-      if (_overloaded(r.statusCode)) {
-        busy.add(model);
-        continue;
-      }
-      if (r.statusCode != 200) return null;
-      // запоминаем вариант, только если прежний не подходит вообще (перегрузка — временная)
-      if (idx != start && incompat && busy.isEmpty) {
-        store.settings['gemVariant'] = '$idx';
-        store.save();
-      }
-      final j = jsonDecode(utf8.decode(r.bodyBytes));
-      final parts = j['candidates']?[0]?['content']?['parts'];
-      if (parts is! List) return null;
-      final text = parts.map((p) => (p is Map && p['thought'] != true ? (p['text'] ?? '') : '').toString()).join();
-      final mm = RegExp(r'\{[\s\S]*\}').firstMatch(text);
-      if (mm == null) return null;
-      final o = jsonDecode(mm.group(0)!) as Map;
-      final names = ((o['names'] as List?) ?? [])
-          .map((e) => e.toString().trim())
-          .where((e) => e.isNotEmpty)
-          .toSet()
-          .toList();
-      var exp = (o['expiry'] ?? '').toString().trim();
-      if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(exp) || parseIso(exp) == null) exp = '';
-      lastGeminiMs = sw.elapsedMilliseconds;
-      final cat = (o['category'] ?? '').toString().trim();
-      return GeminiResult(names, catMap.containsKey(cat) ? cat : 'other', exp, (o['expiry_raw'] ?? '').toString());
-    } catch (_) {
-      return null;
     }
   }
-  return null;
+  if (res != null) lastGeminiMs = sw.elapsedMilliseconds;
+  return res;
 }
 
 /// Проверка ключа настоящим (маленьким) запросом распознавания — так же, как работает приложение.

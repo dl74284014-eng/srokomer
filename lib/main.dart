@@ -106,6 +106,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           await runCategorizeAll(context);
           await store.setSetting('catAll1', '1');
         }
+        // один раз: сбросить запомненную модель Gemini (могла остаться медленная)
+        if (store.settings['gemReset1'] != '1') {
+          store.settings.remove('gemVariant');
+          await store.setSetting('gemReset1', '1');
+        }
         // один раз: включить раскладку для левой руки
         if (store.settings['handLeft1'] != '1') {
           await store.setSetting('handLeft1', '1');
