@@ -571,3 +571,14 @@ Future<void> runRestoreAllBg(BuildContext context) async {
   if (!context.mounted) return;
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tf('bg_restored', {'n': c}))));
 }
+
+
+/// Заменить фото у всех товаров/партий и запомненных штрих-кодов (после удаления фона в фоне).
+Future<void> replacePhotoEverywhere(String from, String to) async {
+  for (final it in store.items.where((i) => i.photo == from).toList()) {
+    await store.upsertItem(Item.fromJson(it.toJson())..photo = to);
+  }
+  for (final e in store.products.entries.where((e) => e.value.photo == from).toList()) {
+    await store.putProduct(e.key, Product.fromJson(e.value.toJson())..photo = to);
+  }
+}

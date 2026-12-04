@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'l10n.dart';
 import 'package:image_picker/image_picker.dart';
 
-import 'camera_page.dart';
 import 'clean_photo.dart';
 import 'gemini.dart';
 import 'item_tile.dart';
@@ -45,7 +44,7 @@ class _ItemFormPageState extends State<ItemFormPage> {
   bool reading = false; // идёт распознавание в фоне
   bool readingDate = false;
   int _readRun = 0, _dateRun = 0;
-  bool get _busy => reading || readingDate || cleaning;
+  bool get _busy => reading || readingDate; // удаление фона кнопку не блокирует
   bool get _locked => _busy || expiry.isEmpty; // «Сохранить» — только когда есть срок
   List<String> altNames = [];
   bool cleaning = false;
@@ -108,21 +107,14 @@ class _ItemFormPageState extends State<ItemFormPage> {
         duration: const Duration(seconds: 3),
       ));
 
-  /// Камера — своя (звук/разговор не прерываются); галерея — системная.
-  Future<XFile?> _shoot({bool camera = true}) async {
-    var src = ImageSource.gallery;
-    if (camera) {
-      final p = await takePhoto(context);
-      if (p != sysCamera) return p == null ? null : XFile(p);
-      src = ImageSource.camera; // запасной вариант: системная камера
-    }
-    return picker.pickImage(
-        source: src,
-        maxWidth: 1024, // меньше фото — быстрее отправка и ответ Gemini, текст названия читается
+  /// Стандартная камера телефона (быстрее: телефон сам уменьшает фото); галерея — системная.
+  Future<XFile?> _shoot({bool camera = true}) => picker.pickImage(
+        source: camera ? ImageSource.camera : ImageSource.gallery,
+        maxWidth: 1024,
         maxHeight: 1024,
-        imageQuality: 78,
+        imageQuality: 80,
+        requestFullMetadata: false,
       );
-  }
 
   /// Главное фото товара: сохраняем его и сразу берём с него название и описание
   /// (заменяет старое после подтверждения «Это название?»).
@@ -135,28 +127,34 @@ class _ItemFormPageState extends State<ItemFormPage> {
       photo = p;
       origPhoto = '';
     });
-    // «Как сканер»: убрать фон и кадрировать по товару — параллельно с распознаванием названия
-    Future<String?>? clean;
+    // «Как сканер»: фон убирается в фоне и НИЧЕГО не задерживает — можно сохранять сразу.
+    // Если товар уже сохранён, чистое фото само подставится в него.
     if (store.settings['cleanBg'] != '0') {
       setState(() => cleaning = true);
-      clean = cleanProductPhoto(p).then((b) async {
-        if (b == null) return null;
-        return store.savePhotoBytes(b, name: '${widget.item.id}__bg${newId()}.jpg');
-      }).catchError((_) => null);
+      _cleanInBackground(p, widget.item.id);
     }
     await _ocrName(p);
-    if (clean != null) {
-      final c = await clean;
+  }
+
+  void _cleanInBackground(String p, String itemId) {
+    cleanProductPhoto(p).then((b) async {
+      String? c;
+      if (b != null) c = await store.savePhotoBytes(b, name: '${itemId}__bg${newId()}.jpg');
+      if (c != null) {
+        await rememberBgOrig(c, p);
+        await replacePhotoEverywhere(p, c);
+      }
       if (!mounted) return;
       setState(() {
         cleaning = false;
         if (c != null && photo == p) {
           photo = c;
           origPhoto = p;
-          rememberBgOrig(c, p);
         }
       });
-    }
+    }).catchError((_) {
+      if (mounted) setState(() => cleaning = false);
+    });
   }
 
   /// Убрать фон у уже имеющегося фото (кнопка под фото).
@@ -241,7 +239,7 @@ class _ItemFormPageState extends State<ItemFormPage> {
     final noDate = expiry.isEmpty;
     _snack([
       if (geminiFailed) '✗ Gemini: ${geminiWhy(lang == 'ko')}',
-      if (gotName) '✓ ${name.text}',
+      if (gotName) '✓ ${name.text}${lastGeminiMs > 0 ? '  ·  Gemini ${(lastGeminiMs / 1000).toStringAsFixed(1)}s' : ''}',
       if (gotDate) '✓ ${t('until')} ${fmtDate(expiry)}',
       if (noName) '✗ ${t('read_fail_name')}',
       if (noDate) '✗ ${t('read_fail_date')}',
@@ -287,7 +285,9 @@ class _ItemFormPageState extends State<ItemFormPage> {
       readingDate = false;
       if (gi.isNotEmpty) expiry = gi;
     });
-    _snack(gi.isNotEmpty ? '✓ ${t('until')} ${fmtDate(gi)} · ${leftText(daysLeft(gi))}' : '✗ ${t('read_fail_date')}');
+    _snack(gi.isNotEmpty
+        ? '✓ ${t('until')} ${fmtDate(gi)} · ${leftText(daysLeft(gi))}  ·  Gemini ${(lastGeminiMs / 1000).toStringAsFixed(1)}s'
+        : '✗ ${t('read_fail_date')}');
   }
 
   Future<void> _pickDate() async {
