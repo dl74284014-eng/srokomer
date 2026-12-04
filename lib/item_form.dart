@@ -206,11 +206,14 @@ class _ItemFormPageState extends State<ItemFormPage> {
       gCat = g.category;
     }
     if (g != null) gExp = g.expiry;
+    final geminiFailed = g == null && store.geminiKey.isNotEmpty;
     if (best == null || gExp.isEmpty) {
       final lines = await mlF;
       final c = nameCandidates(lines);
       alts = [...alts, ...c.where((e) => !alts.contains(e))];
-      best ??= c.isNotEmpty ? c.first : null;
+      // Телефон читает названия плохо («사과57%(국산/370의») — если есть ключ Gemini,
+      // такие варианты только в «Другие варианты», в поле не ставим.
+      if (!geminiFailed) best ??= c.isNotEmpty ? c.first : null;
       if (gExp.isEmpty) gExp = findExpiry(lines)?.iso ?? '';
     }
     if (!mounted || runId != _readRun) return;
@@ -237,6 +240,7 @@ class _ItemFormPageState extends State<ItemFormPage> {
     final noName = name.text.trim().isEmpty;
     final noDate = expiry.isEmpty;
     _snack([
+      if (geminiFailed) '✗ Gemini: ${geminiWhy(lang == 'ko')}',
       if (gotName) '✓ ${name.text}',
       if (gotDate) '✓ ${t('until')} ${fmtDate(expiry)}',
       if (noName) '✗ ${t('read_fail_name')}',

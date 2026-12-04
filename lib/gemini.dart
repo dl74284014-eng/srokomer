@@ -51,6 +51,9 @@ int _otherModel(int idx) {
 /// Сколько длился последний ответ Gemini (мс) — показывается в окне распознавания.
 int lastGeminiMs = 0;
 
+/// Почему Gemini не ответил в последний раз (коды ошибок) — для понятного сообщения.
+List<int> lastGeminiErrors = [];
+
 const _catGuide = '''Categories (key: what belongs there):
 milk: dairy — 우유, 가공유, 요거트/요구르트, 치즈, 버터, 생크림, 두유 (soy milk)
 meat: 육류 — pork, beef, chicken, 햄, 소시지, 베이컨, 스팸
@@ -192,6 +195,7 @@ Future<Object?> _readOnce(int idx, String key, String b64, bool dateOnly, Durati
 /// параллельно к другой модели. Берётся первый ответ. Если обе не смогли — остальные по очереди.
 Future<GeminiResult?> geminiRead(String imagePath, {bool dateOnly = false}) async {
   lastGeminiMs = 0;
+  lastGeminiErrors = [];
   final key = store.geminiKey;
   if (key.isEmpty || key == _rejectedKey) return null; // сразу встроенное распознавание
   final sw = Stopwatch()..start();
@@ -231,6 +235,7 @@ Future<GeminiResult?> geminiRead(String imagePath, {bool dateOnly = false}) asyn
       if (tried.contains(idx)) continue;
       tried.add(idx);
       final r = await _readOnce(idx, key, b64, dateOnly, const Duration(seconds: 15));
+      if (r is int) codes.add(r);
       if (r is GeminiResult) {
         res = r;
         // основная модель не подходит вообще (400/404) — запомнить рабочую
@@ -244,7 +249,11 @@ Future<GeminiResult?> geminiRead(String imagePath, {bool dateOnly = false}) asyn
       }
     }
   }
-  if (res != null) lastGeminiMs = sw.elapsedMilliseconds;
+  if (res != null) {
+    lastGeminiMs = sw.elapsedMilliseconds;
+  } else {
+    lastGeminiErrors = codes;
+  }
   return res;
 }
 
@@ -389,4 +398,15 @@ Future<List<String>?> geminiCategorize(List<String> names) async {
     }
   }
   return null;
+}
+
+
+/// Короткое объяснение, почему Gemini не ответил.
+String geminiWhy(bool ko) {
+  final c = lastGeminiErrors;
+  if (c.contains(429)) return ko ? '요청 한도 초과 (Google 무료 한도)' : 'исчерпан лимит запросов Google';
+  if (c.any((e) => e >= 500)) return ko ? 'Google 서버 혼잡' : 'серверы Google перегружены';
+  if (c.contains(401) || c.contains(403)) return ko ? '키 오류' : 'ключ не принят';
+  if (c.isNotEmpty && c.every((e) => e == 0)) return ko ? '응답 없음 (인터넷?)' : 'нет ответа (интернет?)';
+  return c.isEmpty ? '' : 'HTTP ${c.toSet().join(', ')}';
 }
