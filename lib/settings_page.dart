@@ -54,10 +54,10 @@ class _SettingsPageState extends State<SettingsPage> {
     });
     // тестовая картинка с надписью — проверяем настоящее распознавание, а не только ключ
     final dir = await getTemporaryDirectory();
-    final pic = img.Image(width: 480, height: 200);
+    final pic = img.Image(width: 768, height: 1024); // как настоящее фото — честное время
     img.fill(pic, color: img.ColorRgb8(255, 255, 255));
-    img.drawString(pic, 'COCA-COLA', font: img.arial48, x: 30, y: 40, color: img.ColorRgb8(200, 0, 0));
-    img.drawString(pic, 'ZERO 500ml', font: img.arial48, x: 30, y: 110, color: img.ColorRgb8(0, 0, 0));
+    img.drawString(pic, 'COCA-COLA', font: img.arial48, x: 200, y: 420, color: img.ColorRgb8(200, 0, 0));
+    img.drawString(pic, 'ZERO 500ml', font: img.arial48, x: 200, y: 500, color: img.ColorRgb8(0, 0, 0));
     final f = File('${dir.path}/gem_test.jpg')..writeAsBytesSync(img.encodeJpg(pic, quality: 90));
     final lines = await geminiDiagnose(k, f.path);
     if (!mounted) return;

@@ -147,6 +147,10 @@ String _datePrompt() {
       'Answer ONLY JSON: {"expiry":"YYYY-MM-DD","expiry_raw":"as printed"}; if no expiry date is visible: {"expiry":""}';
 }
 
+/// Новые модели по умолчанию «разглядывают» фото в высоком разрешении (много токенов — медленно).
+/// Для этикетки хватает среднего. Если модель такую настройку не принимает — без неё.
+bool _noMediaRes = false;
+
 /// Один запрос к одной модели. Возвращает результат, или код ошибки (int), или null.
 Future<Object?> _readOnce(int idx, String key, String b64, bool dateOnly, Duration timeout) async {
   final (model, thinking) = _variants[idx];
@@ -166,10 +170,15 @@ Future<Object?> _readOnce(int idx, String key, String b64, bool dateOnly, Durati
       'maxOutputTokens': dateOnly ? 512 : 1024, // запас: у новых моделей «размышления» тоже входят в лимит
       'responseMimeType': 'application/json',
       if (thinking != null) 'thinkingConfig': thinking,
+      if (!_noMediaRes) 'mediaResolution': 'MEDIA_RESOLUTION_MEDIUM',
     },
   });
   try {
-    final r = await _post(model, key, body, timeout: timeout);
+    var r = await _post(model, key, body, timeout: timeout);
+    if (r.statusCode == 400 && !_noMediaRes && utf8.decode(r.bodyBytes, allowMalformed: true).toLowerCase().contains('media')) {
+      _noMediaRes = true;
+      return _readOnce(idx, key, b64, dateOnly, timeout);
+    }
     if (r.statusCode != 200) {
       final b = utf8.decode(r.bodyBytes, allowMalformed: true);
       final m = RegExp(r'"message":\s*"([^"]*)"').firstMatch(b);
