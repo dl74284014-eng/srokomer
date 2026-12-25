@@ -10,6 +10,7 @@ import 'models.dart';
 class Store extends ChangeNotifier {
   List<Item> items = [];
   Map<String, Product> products = {};
+  List<TagItem> tagItems = []; // «Без ценника» — отдельный список
   Map<String, String> settings = {};
 
   // --- для синхронизации ---
@@ -52,6 +53,9 @@ class Store extends ChangeNotifier {
         final p = (j['products'] as Map?) ?? {};
         products = p.map((k, v) =>
             MapEntry(k.toString(), Product.fromJson(Map<String, dynamic>.from(v as Map))));
+        tagItems = ((j['tagItems'] as List?) ?? [])
+            .map((e) => TagItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
         final st = (j['settings'] as Map?) ?? {};
         settings = st.map((k, v) => MapEntry(k.toString(), v.toString()));
         final tb = (j['tombstones'] as Map?) ?? {};
@@ -104,6 +108,7 @@ class Store extends ChangeNotifier {
       'items': items.map((e) => e.toJson()).toList(),
       'products': products.map((k, v) => MapEntry(k, v.toJson())),
       'settings': settings,
+      'tagItems': tagItems.map((e) => e.toJson()).toList(),
       'tombstones': tombstones,
       'dirtyItems': dirtyItems.toList(),
       'dirtyProducts': dirtyProducts.toList(),
@@ -201,6 +206,30 @@ class Store extends ChangeNotifier {
   }
 
   /// [itemId] попадает в имя файла: даже если данные испортятся, фото найдётся по товару.
+  // ---------- «Без ценника» ----------
+  Future<void> putTag(TagItem t) async {
+    final i = tagItems.indexWhere((e) => e.id == t.id);
+    if (i >= 0) {
+      tagItems[i] = t;
+    } else {
+      tagItems.add(t);
+    }
+    notifyListeners();
+    await save();
+  }
+
+  Future<void> deleteTag(String id) async {
+    tagItems.removeWhere((e) => e.id == id);
+    notifyListeners();
+    await save();
+  }
+
+  Future<void> clearTags() async {
+    tagItems.clear();
+    notifyListeners();
+    await save();
+  }
+
   Future<String> savePhotoFile(String srcPath, {String? itemId}) async {
     final dst = '${photoDir.path}/${itemId != null ? '${itemId}__' : ''}${newId()}.jpg';
     await File(srcPath).copy(dst);

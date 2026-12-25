@@ -260,3 +260,23 @@ String guessCategory(String text) {
   }
   return 'other';
 }
+
+
+/// Товар без ценника — отдельный список (без срока годности), чтобы потом сделать ценники.
+class TagItem {
+  String id, name, barcode, photo;
+  int price; // 0 — не указана
+  int createdAt;
+  TagItem({required this.id, this.name = '', this.barcode = '', this.photo = '', this.price = 0, int? createdAt})
+      : createdAt = createdAt ?? DateTime.now().millisecondsSinceEpoch;
+  Map<String, dynamic> toJson() =>
+      {'id': id, 'name': name, 'barcode': barcode, 'photo': photo, 'price': price, 'createdAt': createdAt};
+  factory TagItem.fromJson(Map<String, dynamic> j) => TagItem(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? '').toString(),
+        barcode: (j['barcode'] ?? '').toString(),
+        photo: (j['photo'] ?? '').toString(),
+        price: (j['price'] is num) ? (j['price'] as num).toInt() : 0,
+        createdAt: (j['createdAt'] is num) ? (j['createdAt'] as num).toInt() : null,
+      );
+}
