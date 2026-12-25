@@ -45,14 +45,12 @@ class _ItemFormPageState extends State<ItemFormPage> {
   bool readingDate = false;
   int _readRun = 0, _dateRun = 0;
   bool get _busy => reading || readingDate; // удаление фона кнопку не блокирует
-  // «Сохранить» — когда есть срок (для товара без ценника срок не обязателен)
-  bool get _locked => _busy || (expiry.isEmpty && noTag.isEmpty);
+  bool get _locked => _busy || expiry.isEmpty; // «Сохранить» — только когда есть срок
   List<String> altNames = [];
   bool cleaning = false;
   late int qty;
   late bool mute;
   late bool ret;
-  late String noTag;
   bool remember = true;
   bool catManual = false; // категорию выбрали вручную — больше не трогаем
   bool saving = false;
@@ -68,7 +66,6 @@ class _ItemFormPageState extends State<ItemFormPage> {
     notes = TextEditingController(text: it.notes);
     price = TextEditingController(text: it.price > 0 ? '${it.price}' : '');
     ret = it.ret;
-    noTag = it.noTag;
     category = it.category;
     expiry = it.expiry;
     photo = it.photo;
@@ -367,7 +364,6 @@ class _ItemFormPageState extends State<ItemFormPage> {
       mute: mute,
       price: int.tryParse(price.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0,
       ret: ret,
-      noTag: noTag,
       photo: photo,
       createdAt: createdAt,
     );
@@ -707,19 +703,6 @@ class _ItemFormPageState extends State<ItemFormPage> {
               prefixIcon: const Icon(Icons.sell_outlined),
               border: const OutlineInputBorder(),
             ),
-          ),
-          const SizedBox(height: 12),
-          Text(t('notag_field'), style: TextStyle(color: P.muted, fontSize: 13)),
-          const SizedBox(height: 6),
-          SegmentedButton<String>(
-            showSelectedIcon: false,
-            segments: [
-              ButtonSegment(value: '', label: Text(t('tag_ok'))),
-              ButtonSegment(value: 'normal', label: Text(t('notag_normal'))),
-              ButtonSegment(value: 'sale', label: Text(t('notag_sale'))),
-            ],
-            selected: {noTag},
-            onSelectionChanged: (v) => setState(() => noTag = v.first),
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
