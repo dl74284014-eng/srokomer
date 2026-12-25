@@ -5,6 +5,7 @@ import 'export.dart';
 import 'item_tile.dart';
 import 'l10n.dart';
 import 'list_page.dart';
+import 'notag_page.dart';
 import 'lookup.dart';
 import 'models.dart';
 import 'notify.dart';
@@ -365,6 +366,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             () => _open(const CategoriesPage())),
         const SizedBox(height: 8),
         _bigButton('📋', t('all_items'), '${items.length} ${t('pcs')}', () => _open(ListPage(title: t('all_items')))),
+        const SizedBox(height: 8),
+        _bigButton('🏷️', t('notag_title'), '${items.where((i) => i.noTag.isNotEmpty).length} ${t('pcs')}',
+            () => _open(const NoTagPage())),
         if (items.any((i) => i.ret)) ...[
           const SizedBox(height: 8),
           _bigButton('↩️', t('ret_list'), '${items.where((i) => i.ret).length} ${t('pcs')}',

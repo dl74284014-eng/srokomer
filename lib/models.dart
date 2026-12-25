@@ -47,6 +47,7 @@ class Item {
   bool mute; // не присылать уведомления об этом товаре
   int price; // цена в вонах, 0 — не указана
   bool ret; // помечен на возврат поставщику
+  String noTag; // нет ценника: '' — ценник есть, 'normal' — обычный товар, 'sale' — скидочный
 
   Item({
     required this.id,
@@ -62,6 +63,7 @@ class Item {
     this.mute = false,
     this.price = 0,
     this.ret = false,
+    this.noTag = '',
     int? createdAt,
     int? updatedAt,
   })  : createdAt = createdAt ?? DateTime.now().millisecondsSinceEpoch,
@@ -83,6 +85,7 @@ class Item {
         'mute': mute,
         'price': price,
         'ret': ret,
+        'noTag': noTag,
       };
 
   factory Item.fromJson(Map<String, dynamic> j) => Item(
@@ -101,6 +104,7 @@ class Item {
         mute: j['mute'] == true,
         price: (j['price'] is num) ? (j['price'] as num).toInt() : 0,
         ret: j['ret'] == true,
+        noTag: (j['noTag'] ?? '').toString(),
       );
 }
 

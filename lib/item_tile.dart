@@ -113,6 +113,7 @@ class ItemTile extends StatelessWidget {
     final u = urgency(dl);
     final nb = batchesOf(it.barcode, it.name).length;
     final sub = [
+      if (it.noTag.isNotEmpty) '🏷 ${t(it.noTag == 'sale' ? 'notag_short_sale' : 'notag_short_normal')}',
       if (it.ret) '↩ ${t('ret_short')}',
       '${t('until')} ${fmtDate(it.expiry)}',
       if (it.price > 0) fmtPrice(it.price),
@@ -201,6 +202,10 @@ Future<void> showItemActions(BuildContext context, Item it) async {
           tile('edit', Icons.edit_outlined, t('act_edit')),
           tile('date', Icons.event_outlined, t('act_date')),
           tile('batch', Icons.add_box_outlined, t('act_batch')),
+          if (it.noTag.isNotEmpty)
+            tile('tagdone', Icons.check_circle_outline, t('notag_done'))
+          else
+            tile('notag', Icons.sell_outlined, t('notag_mark')),
           tile('ret', Icons.assignment_return_outlined, it.ret ? t('act_ret_off') : t('act_ret_on')),
           tile('move', Icons.drive_file_move_outline, t('act_move')),
           if (it.photo.isNotEmpty) tile('nophoto', Icons.hide_image_outlined, t('act_nophoto')),
@@ -228,6 +233,11 @@ Future<void> showItemActions(BuildContext context, Item it) async {
         final n = Item.fromJson(it.toJson())..expiry = isoOf(d);
         await store.upsertItem(n);
       }
+    case 'tagdone':
+      await store.upsertItem(Item.fromJson(it.toJson())..noTag = '');
+    case 'notag':
+      final k = await askTagType(context);
+      if (k != null) await store.upsertItem(Item.fromJson(it.toJson())..noTag = k);
     case 'ret':
       await store.upsertItem(Item.fromJson(it.toJson())..ret = !it.ret);
     case 'batch':
@@ -266,3 +276,33 @@ Future<void> showItemActions(BuildContext context, Item it) async {
       if (ok == true) await store.deleteItem(it.id);
   }
 }
+
+
+/// Вопрос «Какой это товар?» — обычный или скидочный (для «Без ценника»).
+Future<String?> askTagType(BuildContext context) => showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(t('notag_q'), style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 14),
+            FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(60)),
+              onPressed: () => Navigator.pop(ctx, 'normal'),
+              icon: const Icon(Icons.sell_outlined),
+              label: Text(t('notag_normal'), style: const TextStyle(fontSize: 17)),
+            ),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(60), backgroundColor: const Color(0xFFD9480F)),
+              onPressed: () => Navigator.pop(ctx, 'sale'),
+              icon: const Icon(Icons.percent),
+              label: Text(t('notag_sale'), style: const TextStyle(fontSize: 17)),
+            ),
+          ]),
+        ),
+      ),
+    );
